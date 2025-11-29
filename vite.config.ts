@@ -15,7 +15,7 @@ export default defineConfig({
     proxy: {
       // Forward API calls to backend during development to avoid CORS
       '/api': {
-        target: 'https://tester-backend-4nxc.onrender.com',
+        target: 'http://localhost:8000',
         changeOrigin: true,
         secure: false,
       },

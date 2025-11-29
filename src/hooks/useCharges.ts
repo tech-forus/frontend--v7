@@ -1,7 +1,7 @@
 /**
  * useCharges hook
  * Manages both simple numeric charges and card-based charges with complex validation
- * UPDATED: Added daccCharges field support
+ * UPDATED: Added daccCharges field support AND invoiceValueSurcharge
  */
 
 import { useState, useCallback, useEffect, useRef } from 'react';
@@ -30,7 +30,8 @@ export interface ChargesErrors {
   greenTax?: string;
   miscCharges?: string;
   fuelSurchargePct?: string;
-  daccCharges?: string; // ← ADDED
+  daccCharges?: string;
+  invoiceValueSurcharge?: string; // <-- ADDED THIS
 
   // Card-based charges (nested errors)
   handlingCharges?: Record<string, string>;
@@ -65,15 +66,42 @@ export interface UseChargesReturn {
 // =============================================================================
 
 const SIMPLE_CHARGE_RANGES: Record<string, { min: number; max: number }> = {
-  docketCharges: { min: 1, max: 10000 },
-  minWeightKg: { min: 1, max: 10000 },
-  minCharges: { min: 1, max: 10000 },
-  hamaliCharges: { min: 1, max: 10000 },
-  greenTax: { min: 1, max: 10000 },
-  miscCharges: { min: 1, max: 10000 },
+  docketCharges: { min: 0, max: 10000 }, // Changed min to 0 to match validator
+  minWeightKg: { min: 0, max: 10000 },
+  minCharges: { min: 0, max: 10000 },
+  hamaliCharges: { min: 0, max: 10000 },
+  greenTax: { min: 0, max: 10000 },
+  miscCharges: { min: 0, max: 10000 },
+  daccCharges: { min: 0, max: 10000 },
+  
+  // Percentages
   fuelSurchargePct: { min: 0, max: 50 },
-  daccCharges: { min: 1, max: 10000 }, // ← ADDED
+  invoiceValueSurcharge: { min: 0, max: 100 }, // <-- ADDED THIS (Assuming it's a %)
 };
+
+// =============================================================================
+// Helper: numeric-percentage validator
+// =============================================================================
+
+// allow numeric manual percentages (0-100, up to 2 decimals)
+function validateCardPercentage(value: any): string | null {
+  const s = value === undefined || value === null ? '' : String(value).trim();
+  if (s === '') return 'Please choose a valid percentage range';
+
+  // allow numbers like "4", "4.0", "0.3", "1.33"
+  const num = Number(s);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return 'Please choose a valid percentage range (0–100)';
+  }
+
+  // restrict to max 2 decimal places
+  const match = s.match(/^\d+(?:\.(\d+))?$/);
+  if (match && match[1] && match[1].length > 2) {
+    return 'Maximum 2 decimal places allowed';
+  }
+
+  return null; // valid
+}
 
 // =============================================================================
 // DEFAULT STATE
@@ -88,7 +116,8 @@ const defaultCharges: Charges = {
   greenTax: 0,
   miscCharges: 0,
   fuelSurchargePct: 0,
-  daccCharges: 0, // ← ADDED
+  daccCharges: 0,
+  invoiceValueSurcharge: 0, // <-- ADDED THIS
 
   // Card-based charges
   handlingCharges: createDefaultChargeCard(),
@@ -219,12 +248,13 @@ export const useCharges = (
 
       // Check if in range
       if (!isNumberInRange(value, range.min, range.max)) {
-        const error = field === 'fuelSurchargePct'
-          ? `Must be between ${range.min} and ${range.max}`
-          : 'Enter amount between 1-10,000';
+        let errorMsg = 'Enter amount between 1-10,000';
+        if (field === 'fuelSurchargePct') errorMsg = `Must be between ${range.min} and ${range.max}`;
+        if (field === 'invoiceValueSurcharge') errorMsg = `Must be between ${range.min} and ${range.max}`;
+        
         setErrors((prev) => ({
           ...prev,
-          [field]: error,
+          [field]: errorMsg,
         }));
         return false;
       }
@@ -273,6 +303,33 @@ export const useCharges = (
         return false;
       }
 
+      // Additional validation for Variable % fields when editing variableRange/variable
+      if ((field === 'variable' || field === 'variableRange') && cardData.currency === 'PERCENT' && cardData.mode === 'VARIABLE') {
+        const varVal = (cardData as any).variableRange ?? (cardData as any).variable;
+        const percentErr = validateCardPercentage(varVal);
+        if (percentErr) {
+          setErrors((prev) => ({
+            ...prev,
+            [cardName]: {
+              ...(prev[cardName] || {}),
+              [field]: percentErr,
+            },
+          }));
+          return false;
+        } else {
+          // Clear any variable error for this field if valid
+          setErrors((prev) => {
+            const cardErrors = { ...(prev[cardName] || {}) };
+            delete cardErrors[field];
+            return {
+              ...prev,
+              [cardName]: Object.keys(cardErrors).length > 0 ? cardErrors : undefined,
+            };
+          });
+          return true;
+        }
+      }
+
       // Clear error
       setErrors((prev) => {
         const cardErrors = { ...(prev[cardName] || {}) };
@@ -311,9 +368,9 @@ export const useCharges = (
       }
 
       if (!isNumberInRange(value, range.min, range.max)) {
-        newErrors[field as keyof ChargesErrors] = field === 'fuelSurchargePct'
+        newErrors[field as keyof ChargesErrors] = (field === 'fuelSurchargePct' || field === 'invoiceValueSurcharge')
           ? `Must be between ${range.min} and ${range.max}`
-          : 'Enter amount between 1-10,000';
+          : 'Enter amount between 0-10,000';
         isValid = false;
       }
     });
@@ -331,7 +388,33 @@ export const useCharges = (
       const cardData = charges[cardName] as ChargeCardData;
       // Only validate weightThreshold for handlingCharges
       const shouldValidateWeight = cardName === 'handlingCharges';
-      const cardErrors = validateChargeCard(cardData, shouldValidateWeight);
+
+      // run the existing validator first
+      let cardErrors = validateChargeCard(cardData, shouldValidateWeight) || {};
+
+      // If the card is VARIABLE % (currency PERCENT + mode VARIABLE), allow numeric values
+      try {
+        const isVariablePercentCard =
+          (cardData.currency === 'PERCENT' || (cardData as any).currency === 'PERCENT') &&
+          (cardData.mode === 'VARIABLE' || (cardData as any).mode === 'VARIABLE');
+
+        if (isVariablePercentCard) {
+          const varVal = (cardData as any).variableRange ?? (cardData as any).variable;
+          const percentErr = validateCardPercentage(varVal);
+          if (percentErr) {
+            // ensure we keep existing cardErrors but override/set variableRange error
+            cardErrors = { ...(cardErrors || {}), variableRange: percentErr };
+          } else {
+            // if validator earlier set an error for variableRange but our numeric check passes, remove it
+            if (cardErrors && (cardErrors as any).variableRange) {
+              const { variableRange, ...rest } = cardErrors as any;
+              cardErrors = rest as Record<string, string>;
+            }
+          }
+        }
+      } catch (err) {
+        // ignore and fall back to cardErrors
+      }
 
       if (Object.keys(cardErrors).length > 0) {
         newErrors[cardName] = cardErrors;
@@ -384,3 +467,5 @@ export const useCharges = (
     firstErrorRef,
   };
 };
+
+export default useCharges;

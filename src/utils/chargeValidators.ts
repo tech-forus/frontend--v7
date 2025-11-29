@@ -142,5 +142,5 @@ export const createDefaultChargeCard = (): ChargeCardData => ({
   mode: 'FIXED',
   fixedAmount: 0,
   variableRange: '0%',
-  weightThreshold: 1,
+  weightThreshold: null,
 });

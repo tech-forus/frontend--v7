@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import Cookies from 'js-cookie';
-
+import { persistDraft } from '../store/draftStore';
 // Hooks (keep your originals)
 import { useVendorBasics } from '../hooks/useVendorBasics';
 import { usePincodeLookup } from '../hooks/usePincodeLookup';
@@ -26,6 +26,7 @@ import { emitDebug, emitDebugError } from '../utils/debug';
 
 // New numeric helpers
 import { sanitizeDigitsOnly, clampNumericString } from '../utils/inputs';
+import { validateGST } from '../utils/validators';
 
 // Wizard validation utilities
 import {
@@ -35,8 +36,10 @@ import {
   type WizardStatus,
 } from '../utils/wizardValidation';
 
+
+
 // Icons
-import { CheckCircleIcon, XCircleIcon, AlertTriangle, RefreshCw } from 'lucide-react';
+import { CheckCircleIcon, XCircleIcon, AlertTriangle, RefreshCw, FileText, EyeIcon } from 'lucide-react';
 
 // Optional email validator
 import isEmail from 'isemail';
@@ -45,9 +48,69 @@ import isEmail from 'isemail';
 // CONFIG / HELPERS
 // ============================================================================
 
+// ---------------- CHARGES NORMALIZATION HELPERS ----------------
+
+/**
+ * Generic parser for a single charge group with mode:
+ * group = { mode: 'FIXED' | 'VARIABLE', fixed, fixedAmount, variable, variablePercent, ... }
+ * Returns exactly one of (fixed, variable) as non-zero based on mode.
+ */
+function normalizeChargeGroup(group: any): { fixed: number; variable: number } {
+  if (!group) return { fixed: 0, variable: 0 };
+
+  const rawMode =
+    (group.mode ||
+      group.chargeMode ||     // adjust if you use different key
+      '').toString().toUpperCase();
+
+  const fixedRaw =
+    group.fixedAmount ??
+    group.fixedRate ??
+    group.fixed ??
+    group.amount ??
+    0;
+
+  const variableRaw =
+    group.variableRange ??
+    group.variablePct ??
+    group.variablePercent ??
+    group.variable ??
+    0;
+
+  const fixed = Number(fixedRaw) || 0;
+  const variable = Number(variableRaw) || 0;
+
+  if (rawMode === 'FIXED') {
+    return { fixed, variable: 0 };
+  }
+  if (rawMode === 'VARIABLE') {
+    return { fixed: 0, variable };
+  }
+
+  // Fallback: if mode is missing, send both as-is (you can tighten this later)
+  return { fixed, variable };
+}
+
+/**
+ * Read a simple numeric charge from charges root, with multiple key options.
+ * You will adjust key names here ONCE if your hook uses different ones.
+ */
+function readSimpleCharge(root: any, ...keys: string[]): number {
+  if (!root) return 0;
+  for (const key of keys) {
+    if (root[key] !== undefined && root[key] !== null && root[key] !== '') {
+      const num = Number(root[key]);
+      if (!Number.isNaN(num)) return num;
+    }
+  }
+  return 0;
+}
+
+
+
 // ✅ Use your deployed backend (from the "working" version)
 const API_BASE =
-  (import.meta.env.VITE_API_BASE_URL || 'https://tester-backend-4nxc.onrender.com').replace(/\/+$/, '');
+  (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 const ZPM_KEY = 'zonePriceMatrixData';
 
@@ -165,6 +228,12 @@ export const AddVendor: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
+  // Invoice Value State (New)
+  const [invoicePercentage, setInvoicePercentage] = useState<string>('');
+  const [invoiceMinAmount, setInvoiceMinAmount] = useState<string>('');
+  const [invoiceUseMax, setInvoiceUseMax] = useState<boolean>(false);
+  const [invoiceManualOverride, setInvoiceManualOverride] = useState<boolean>(false);
+  const [showInvoiceSection, setShowInvoiceSection] = useState<boolean>(false);
   // Token viewer (debug)
   const [tokenPanelOpen, setTokenPanelOpen] = useState(false);
   const [tokenValue, setTokenValue] = useState<string>('');
@@ -250,51 +319,211 @@ export const AddVendor: React.FC = () => {
     loadZoneData(); // also load zone matrix from localStorage (legacy)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  //useffect for auto-fill of invoice value charges//
+  useEffect(() => {
+  // Don't overwrite if user manually changed invoice fields
+  if (invoiceManualOverride) return;
+
+  // Defensive read of rov data from charges hook
+  const rov = (charges && (charges.charges || (charges as any)))?.rovCharges || (charges && (charges as any)?.rov) || null;
+  if (!rov) return;
+
+  const mode = (rov.mode || (rov.currency === 'INR' ? 'FIXED' : rov.currency === 'PERCENT' ? 'VARIABLE' : '') || '').toString().toUpperCase();
+
+  const toStr = (v: any) => (v === undefined || v === null ? '' : String(v));
+
+  if (mode === 'FIXED') {
+    // when ROV is fixed -> invoice min := fixed amount, percentage := 0.0001, useMax := true
+    const fixedVal = rov.fixedAmount ?? rov.fixed ?? rov.fixedRate ?? 0;
+    const fixedStr = String(Number(fixedVal) || 0);
+    setInvoiceMinAmount(fixedStr);
+    setInvoicePercentage('0.0001');
+    setInvoiceUseMax(true);
+  } else if (mode === 'VARIABLE') {
+    // when ROV is variable -> invoice percentage := rov variable, min := 0, useMax := true
+    const varVal = rov.variableRange ?? rov.variable ?? rov.variablePct ?? rov.variablePercent ?? '';
+    const varStr = toStr(varVal);
+    setInvoicePercentage(varStr);
+    setInvoiceMinAmount('0');
+    setInvoiceUseMax(true);
+  }
+}, [
+  // watch the rov object specifically so the effect runs only when ROV changes
+  charges?.charges?.rovCharges,
+  // include manual override so we bail out if it changes
+  invoiceManualOverride,
+]);
+// 🔥 Auto-persist pincode so it doesn't disappear when returning from Wizard
+useEffect(() => {
+  if (!pincodeLookup?.geo?.pincode) return;
+
+  persistDraft({
+    geo: {
+      pincode: pincodeLookup.geo.pincode,
+      state: pincodeLookup.geo.state,
+      city: pincodeLookup.geo.city,
+    },
+  });
+}, [
+  pincodeLookup?.geo?.pincode,
+  pincodeLookup?.geo?.state,
+  pincodeLookup?.geo?.city,
+]);
 
   // ===== Local validation for basics =====
+  // const validateVendorBasicsLocal = (): { ok: boolean; errs: string[] } => {
+  //   const errs: string[] = [];
+  //   const b = vendorBasics.basics || {};
+
+  //   const name = capitalizeWords(safeGetField(b, 'name', 'companyName', 'company')).slice(0, 60);
+  //   const displayName = capitalizeWords(safeGetField(b, 'displayName', 'display_name')).slice(0, 30);
+  //   const companyName = capitalizeWords(safeGetField(b, 'companyName', 'company_name')).slice(0, 30);
+  //   const primaryCompanyName = capitalizeWords(
+  //     safeGetField(b, 'primaryCompanyName', 'primaryCompany'),
+  //   ).slice(0, 25);
+  //   const subVendor = capitalizeWords(safeGetField(b, 'subVendor', 'sub_vendor')).slice(0, 20);
+
+  //   const vendorCode = sanitizeDigitsOnly(safeGetField(b, 'vendorCode', 'vendor_code')).slice(0, 9);
+  //   const vendorPhone = sanitizeDigitsOnly(
+  //     safeGetField(b, 'vendorPhoneNumber', 'vendorPhone', 'primaryContactPhone'),
+  //   ).slice(0, 10);
+  //   const vendorEmail = safeGetField(
+  //     b,
+  //     'vendorEmailAddress',
+  //     'vendorEmail',
+  //     'primaryContactEmail',
+  //   ).trim();
+  //   const gstin = safeGetField(b, 'gstin', 'gst', 'gstNo')
+  //     .toUpperCase()
+  //     .replace(/\s+/g, '')
+  //     .slice(0, 15);
+  //   const address = safeGetField(b, 'address').trim().slice(0, 150);
+
+  //   if (!name || name.trim().length === 0) errs.push('Name is required (max 60 chars).');
+  //   if (name.trim().length > 60) errs.push('Name must be at most 60 characters.');
+  //   if (displayName && displayName.trim().length > 30)
+  //     errs.push('Display name must be at most 30 characters.');
+  //   if (companyName && companyName.trim().length > 30)
+  //     errs.push('Company name must be at most 30 characters.');
+  //   if (primaryCompanyName && primaryCompanyName.trim().length > 25)
+  //     errs.push('Primary company name must be at most 25 characters.');
+  //   if (subVendor && subVendor.trim().length > 20)
+  //     errs.push('Sub vendor must be at most 20 characters.');
+  //   if (!/^[0-9]{1,9}$/.test(vendorCode))
+  //     errs.push('Vendor code must be digits only, 1 to 9 digits.');
+  //   if (!/^[1-9][0-9]{9}$/.test(vendorPhone))
+  //     errs.push('Contact number must be 10 digits and cannot start with 0.');
+
+  //   let emailOk = false;
+  //   try {
+  //     emailOk = !!(
+  //       vendorEmail &&
+  //       (isEmail.validate ? isEmail.validate(vendorEmail) : isEmail(vendorEmail))
+  //     );
+  //   } catch {
+  //     emailOk = EMAIL_FALLBACK_RE.test(vendorEmail);
+  //   }
+  //   if (!emailOk) errs.push('Invalid email address (must include a domain and a dot).');
+
+  //   if (!GST_REGEX.test(gstin)) errs.push('GST number must be a valid 15-character GSTIN.');
+
+  //   if (!address || address.trim().length === 0)
+  //     errs.push('Address is required (max 150 chars).');
+  //   if (address.trim().length > 150)
+  //     errs.push('Address must be at most 150 characters.');
+
+  //   try {
+  //     const c = charges.charges || {};
+  //     const fuel = safeGetNumber(c, 0, 'fuelSurcharge', 'fuel');
+  //     if (!Number.isFinite(fuel) || fuel < 0 || fuel > 50) {
+  //       errs.push('Fuel surcharge must be between 0 and 50.');
+  //     }
+  //   } catch {
+  //     /* ignore */
+  //   }
+
+  //   const geo = pincodeLookup.geo || {};
+  //   const pincodeStr = String(geo.pincode ?? '')
+  //     .replace(/\D+/g, '')
+  //     .slice(0, 6);
+  //   if (pincodeStr && !(pincodeStr.length >= 3 && pincodeStr.length <= 6)) {
+  //     errs.push('Pincode looks invalid (must be 3–6 digits).');
+  //   }
+
+  //   return { ok: errs.length === 0, errs };
+  // };
+    // ===== Local validation for basics =====
   const validateVendorBasicsLocal = (): { ok: boolean; errs: string[] } => {
     const errs: string[] = [];
     const b = vendorBasics.basics || {};
+    const geo = pincodeLookup.geo || {};
 
-    const name = capitalizeWords(safeGetField(b, 'name', 'companyName', 'company')).slice(0, 60);
-    const displayName = capitalizeWords(safeGetField(b, 'displayName', 'display_name')).slice(0, 30);
-    const companyName = capitalizeWords(safeGetField(b, 'companyName', 'company_name')).slice(0, 30);
-    const primaryCompanyName = capitalizeWords(
-      safeGetField(b, 'primaryCompanyName', 'primaryCompany'),
-    ).slice(0, 25);
-    const subVendor = capitalizeWords(safeGetField(b, 'subVendor', 'sub_vendor')).slice(0, 20);
+    // ---- map to new company section fields ----
+    const legalName = capitalizeWords(
+      safeGetField(b, 'legalCompanyName', 'name', 'companyName', 'company')
+    ).slice(0, 60);
 
-    const vendorCode = sanitizeDigitsOnly(safeGetField(b, 'vendorCode', 'vendor_code')).slice(0, 9);
+    const contactPerson = capitalizeWords(
+      safeGetField(b, 'contactPersonName')
+    ).slice(0, 30);
+
+    const subVendor = capitalizeWords(
+      safeGetField(b, 'subVendor', 'sub_vendor')
+    ).slice(0, 20);
+
+    const vendorCode = sanitizeDigitsOnly(
+      safeGetField(b, 'vendorCode', 'vendor_code')
+    ).slice(0, 9);
+
     const vendorPhone = sanitizeDigitsOnly(
-      safeGetField(b, 'vendorPhoneNumber', 'vendorPhone', 'primaryContactPhone'),
+      safeGetField(b, 'vendorPhoneNumber', 'vendorPhone', 'primaryContactPhone')
     ).slice(0, 10);
+
     const vendorEmail = safeGetField(
       b,
       'vendorEmailAddress',
       'vendorEmail',
-      'primaryContactEmail',
+      'primaryContactEmail'
     ).trim();
+
     const gstin = safeGetField(b, 'gstin', 'gst', 'gstNo')
       .toUpperCase()
       .replace(/\s+/g, '')
       .slice(0, 15);
+    if (gstin) {
+  const gstError = validateGST(gstin);
+  if (gstError) errs.push(gstError);
+}
     const address = safeGetField(b, 'address').trim().slice(0, 150);
 
-    if (!name || name.trim().length === 0) errs.push('Name is required (max 60 chars).');
-    if (name.trim().length > 60) errs.push('Name must be at most 60 characters.');
-    if (displayName && displayName.trim().length > 30)
-      errs.push('Display name must be at most 30 characters.');
-    if (companyName && companyName.trim().length > 30)
-      errs.push('Company name must be at most 30 characters.');
-    if (primaryCompanyName && primaryCompanyName.trim().length > 25)
-      errs.push('Primary company name must be at most 25 characters.');
-    if (subVendor && subVendor.trim().length > 20)
-      errs.push('Sub vendor must be at most 20 characters.');
-    if (!/^[0-9]{1,9}$/.test(vendorCode))
-      errs.push('Vendor code must be digits only, 1 to 9 digits.');
-    if (!/^[1-9][0-9]{9}$/.test(vendorPhone))
-      errs.push('Contact number must be 10 digits and cannot start with 0.');
+    // ---- basic text length and required checks ----
+    if (!legalName || legalName.trim().length === 0) {
+      errs.push('Legal company name is required (max 60 chars).');
+    }
+    if (legalName.trim().length > 60) {
+      errs.push('Legal company name must be at most 60 characters.');
+    }
 
+    if (!contactPerson || contactPerson.trim().length === 0) {
+      errs.push('Contact person is required (max 30 chars).');
+    }
+    if (contactPerson.trim().length > 30) {
+      errs.push('Contact person must be at most 30 characters.');
+    }
+
+    if (subVendor && subVendor.trim().length > 20) {
+      errs.push('Sub vendor must be at most 20 characters.');
+    }
+
+    if (!/^[0-9]{1,9}$/.test(vendorCode)) {
+      errs.push('Vendor code must be digits only, 1 to 9 digits.');
+    }
+
+    if (!/^[1-9][0-9]{9}$/.test(vendorPhone)) {
+      errs.push('Contact number must be 10 digits and cannot start with 0.');
+    }
+
+    // ---- email validation (unchanged logic) ----
     let emailOk = false;
     try {
       emailOk = !!(
@@ -304,15 +533,24 @@ export const AddVendor: React.FC = () => {
     } catch {
       emailOk = EMAIL_FALLBACK_RE.test(vendorEmail);
     }
-    if (!emailOk) errs.push('Invalid email address (must include a domain and a dot).');
+    if (!emailOk) {
+      errs.push('Invalid email address (must include a domain and a dot).');
+    }
 
-    if (!GST_REGEX.test(gstin)) errs.push('GST number must be a valid 15-character GSTIN.');
+    // ---- GST validation (same regex) ----
+    if (!GST_REGEX.test(gstin)) {
+      errs.push('GST number must be a valid 15-character GSTIN.');
+    }
 
-    if (!address || address.trim().length === 0)
+    // ---- address ----
+    if (!address || address.trim().length === 0) {
       errs.push('Address is required (max 150 chars).');
-    if (address.trim().length > 150)
+    }
+    if (address.trim().length > 150) {
       errs.push('Address must be at most 150 characters.');
+    }
 
+    // ---- fuel surcharge (unchanged) ----
     try {
       const c = charges.charges || {};
       const fuel = safeGetNumber(c, 0, 'fuelSurcharge', 'fuel');
@@ -323,164 +561,113 @@ export const AddVendor: React.FC = () => {
       /* ignore */
     }
 
-    const geo = pincodeLookup.geo || {};
+    // ---- pincode from geo: must be exactly 6 digits ----
     const pincodeStr = String(geo.pincode ?? '')
       .replace(/\D+/g, '')
       .slice(0, 6);
-    if (pincodeStr && !(pincodeStr.length >= 3 && pincodeStr.length <= 6)) {
-      errs.push('Pincode looks invalid (must be 3–6 digits).');
+    if (pincodeStr && pincodeStr.length !== 6) {
+      errs.push('Pincode looks invalid (must be exactly 6 digits).');
+    }
+
+    // ---- serviceMode & companyRating (new fields) ----
+    const serviceMode = (b as any).serviceMode;
+    if (!serviceMode || (serviceMode !== 'FTL' && serviceMode !== 'LTL')) {
+      errs.push('Please select a service mode.');
+    }
+
+    const rating = (b as any).companyRating;
+    if (rating === null || rating === undefined || rating === '') {
+      errs.push('Please select a company rating.');
+    } else {
+      const n = Number(rating);
+      if (!Number.isFinite(n) || n < 1 || n > 5) {
+        errs.push('Company rating must be between 1 and 5.');
+      }
     }
 
     return { ok: errs.length === 0, errs };
   };
 
+
   // ===== GLOBAL VALIDATION (with detailed debug + toasts + bypassValidation) =====
+  // ===== GLOBAL VALIDATION (EXACT ERROR REPORTING) =====
   const validateAll = (): boolean => {
-    let ok = true;
-    const errs: string[] = [];
+    // We use a Set to automatically remove duplicate error messages
+    const uniqueErrors = new Set<string>();
 
-    emitDebug('VALIDATION_START', {
-      vendorBasics: vendorBasics.basics,
-      pincodeGeo: pincodeLookup.geo,
-      volumetric: volumetric.volumetric || (volumetric as any).state || (volumetric as any).data,
-      charges: charges.charges,
-      wizardData,
-      zpm,
-    });
-    console.debug('[VALIDATION] Starting validation checks', {
-      vendorBasics: vendorBasics.basics,
-      pincodeGeo: pincodeLookup.geo,
-      volumetric: volumetric.volumetric || (volumetric as any).state || (volumetric as any).data,
-      charges: charges.charges,
-      wizardData,
-      zpm,
-    });
+    console.debug('[VALIDATION] Starting exact validation checks');
 
-    // vendorBasics hook check
-    try {
-      const vbOk =
-        typeof vendorBasics.validateAll === 'function' ? vendorBasics.validateAll() : true;
-      console.debug('[VALIDATION] vendorBasics.validateAll ->', vbOk);
-      emitDebug('VALIDATION_VENDORBASICS', { ok: vbOk });
-      if (!vbOk) {
-        errs.push('Company information is incomplete or invalid.');
-        ok = false;
-      }
-    } catch (err) {
-      emitDebugError('HOOK_VALIDATE_VENDORBASICS_ERROR', { err });
-      console.error('[VALIDATION] vendorBasics.validateAll threw', err);
-      errs.push('Company information validation threw an error (check console).');
-      ok = false;
-    }
-
-    // pincodeLookup check
-    try {
-      const plOk =
-        typeof pincodeLookup.validateGeo === 'function' ? pincodeLookup.validateGeo() : true;
-      console.debug('[VALIDATION] pincodeLookup.validateGeo ->', plOk, 'geo=', pincodeLookup.geo);
-      emitDebug('VALIDATION_PINCODE', { ok: plOk, geo: pincodeLookup.geo });
-      if (!plOk) {
-        errs.push('Location information is incomplete.');
-        ok = false;
-      }
-    } catch (err) {
-      emitDebugError('HOOK_VALIDATE_PINCODE_ERROR', { err });
-      console.error('[VALIDATION] pincodeLookup.validateGeo threw', err);
-      errs.push('Location validation threw an error (check console).');
-      ok = false;
-    }
-
-    // volumetric
-    try {
-      const volOk =
-        typeof volumetric.validateVolumetric === 'function'
-          ? volumetric.validateVolumetric()
-          : true;
-      console.debug(
-        '[VALIDATION] volumetric.validateVolumetric ->',
-        volOk,
-        'volData=',
-        volumetric.volumetric || (volumetric as any).state || (volumetric as any).data,
-      );
-      emitDebug('VALIDATION_VOLUMETRIC', { ok: volOk });
-      if (!volOk) {
-        errs.push('Volumetric configuration is invalid.');
-        ok = false;
-      }
-    } catch (err) {
-      emitDebugError('HOOK_VALIDATE_VOLUMETRIC_ERROR', { err });
-      console.error('[VALIDATION] volumetric.validateVolumetric threw', err);
-      errs.push('Volumetric validation threw an error (check console).');
-      ok = false;
-    }
-
-    // charges
-    try {
-      const chOk = typeof charges.validateAll === 'function' ? charges.validateAll() : true;
-      console.debug('[VALIDATION] charges.validateAll ->', chOk, 'charges=', charges.charges);
-      emitDebug('VALIDATION_CHARGES', { ok: chOk });
-      if (!chOk) {
-        errs.push('Charges configuration is invalid.');
-        ok = false;
-      }
-    } catch (err) {
-      emitDebugError('HOOK_VALIDATE_CHARGES_ERROR', { err });
-      console.error('[VALIDATION] charges.validateAll threw', err);
-      errs.push('Charges validation threw an error (check console).');
-      ok = false;
-    }
-
-    // Zone matrix requirement
-    const hasWizardMatrix =
-      wizardData?.priceMatrix && Object.keys(wizardData.priceMatrix).length > 0;
-    const hasLegacyMatrix = zpm?.priceMatrix && Object.keys(zpm.priceMatrix).length > 0;
-    console.debug('[VALIDATION] zone matrix', { hasWizardMatrix, hasLegacyMatrix });
-    if (!hasWizardMatrix && !hasLegacyMatrix) {
-      errs.push('Zone Price Matrix is missing. Open the wizard, save, then Reload Data.');
-      ok = false;
-    }
-
-    // Wizard structural validation
-    if (wizardData && !wizardValidation?.isValid) {
-      console.debug('[VALIDATION] wizardValidation failed', wizardValidation);
-      errs.push('Wizard configuration has errors. Please fix them before submitting.');
-      if (wizardValidation?.errors) errs.push(...wizardValidation.errors);
-      ok = false;
-    }
-
-    // Local vendor basics checks
+    // 1. EXACT LOCAL CHECKS (Run these FIRST to get specific messages)
     try {
       const local = validateVendorBasicsLocal();
-      console.debug('[VALIDATION] local vendor basics ->', local);
       if (!local.ok) {
-        ok = false;
-        errs.push(...local.errs);
+        local.errs.forEach(e => uniqueErrors.add(e));
       }
     } catch (err) {
       console.error('[VALIDATION] validateVendorBasicsLocal threw', err);
-      emitDebugError('VALIDATION_LOCAL_ERROR', { err });
-      errs.push('Local vendor validation threw an error (check console).');
-      ok = false;
+      uniqueErrors.add('Error checking specific company details (check console).');
     }
 
-    // Optional bypass via URL param ?bypassValidation=1
+    // 2. WIZARD / ZONE CHECKS (Extract specific zone errors)
+    if (wizardData && !wizardValidation?.isValid) {
+      if (wizardValidation?.errors && wizardValidation.errors.length > 0) {
+        // Add specific errors like "Zone NE2 is incomplete"
+        wizardValidation.errors.forEach(e => uniqueErrors.add(e));
+      } else {
+        uniqueErrors.add('Wizard configuration is invalid (check Zone setup).');
+      }
+    }
+
+    // 3. HOOK STATE CHECKS (Trigger Red Borders)
+    // We still run these functions because they turn the input borders red in the UI,
+    // but we only add a message if we haven't already caught a specific error for that section.
+    
+    // Vendor Basics (UI Red Borders)
+    const vbOk = typeof vendorBasics.validateAll === 'function' ? vendorBasics.validateAll() : true;
+    // Note: We rely on 'validateVendorBasicsLocal' (step 1) for the text message, so we don't push a generic one here.
+
+    // Pincode (UI Red Borders + Message)
+    const plOk = typeof pincodeLookup.validateGeo === 'function' ? pincodeLookup.validateGeo() : true;
+    if (!plOk) uniqueErrors.add('Location/Pincode information is incomplete.');
+
+    // Volumetric (UI Red Borders + Message)
+    const volOk = typeof volumetric.validateVolumetric === 'function' ? volumetric.validateVolumetric() : true;
+    if (!volOk) uniqueErrors.add('Volumetric configuration is invalid.');
+
+    // Charges (UI Red Borders + Message)
+    const chOk = typeof charges.validateAll === 'function' ? charges.validateAll() : true;
+    if (!chOk) uniqueErrors.add('Charges configuration is invalid.');
+
+    // 4. Matrix Check (Essential)
+    const hasWizardMatrix = wizardData?.priceMatrix && Object.keys(wizardData.priceMatrix).length > 0;
+    const hasLegacyMatrix = zpm?.priceMatrix && Object.keys(zpm.priceMatrix).length > 0;
+
+    if (!hasWizardMatrix && !hasLegacyMatrix) {
+      uniqueErrors.add('Zone Price Matrix is missing. Please Open Wizard > Save > Reload Data.');
+    }
+
+    // 5. BYPASS CHECK
     const urlParams = new URLSearchParams(window.location.search);
     const bypass = urlParams.get('bypassValidation') === '1';
-    if (bypass) {
-      console.warn(
-        '[VALIDATION] bypassValidation=1 -> skipping validation FAILURE and proceeding (temporary).',
-      );
-      emitDebug('VALIDATION_BYPASSED');
+    
+    if (bypass && uniqueErrors.size > 0) {
+      console.warn('[VALIDATION] Bypassing errors:', Array.from(uniqueErrors));
+      toast.success('Validation bypassed (Dev Mode)', { icon: '⚠️' });
+      return true;
     }
 
-    if (!ok && !bypass) {
-      errs.forEach((m) => toast.error(m, { duration: 5200 }));
-      emitDebugError('VALIDATION_FAILED', { errs });
-    } else if (!ok && bypass) {
-      emitDebugError('VALIDATION_FAILED_BYPASSED', { errs });
+    // 6. FINAL VERDICT
+    if (uniqueErrors.size > 0) {
+      // Convert Set back to Array and show toasts
+      Array.from(uniqueErrors).forEach((msg) => {
+        toast.error(msg, { duration: 5000 });
+      });
+      
+      emitDebugError('VALIDATION_FAILED', { errs: Array.from(uniqueErrors) });
+      return false;
     }
 
-    return ok || bypass;
+    return true;
   };
 
   // ===== Token debug panel =====
@@ -509,298 +696,292 @@ export const AddVendor: React.FC = () => {
     }
   };
 
+
+
   // ===== Build API payload (uses wizard data OR legacy localStorage) =====
-  const buildPayloadForApi = () => {
-    const basics = vendorBasics.basics || {};
-    const geo = pincodeLookup.geo || {};
+    const buildPayloadForApi = () => {
+  const basics = vendorBasics.basics || {};
+  const geo = pincodeLookup.geo || {};
 
-    const name = capitalizeWords(safeGetField(basics, 'name', 'companyName')).slice(0, 60);
-    const displayName = capitalizeWords(
-      safeGetField(basics, 'displayName', 'display_name'),
-    ).slice(0, 30);
-    const companyName = capitalizeWords(
-      safeGetField(basics, 'companyName', 'company_name'),
-    ).slice(0, 30);
-    const primaryCompanyName = capitalizeWords(
-      safeGetField(basics, 'primaryCompanyName', 'primaryCompany'),
-    ).slice(0, 25);
-    const subVendor = capitalizeWords(safeGetField(basics, 'subVendor', 'sub_vendor')).slice(
-      0,
-      20,
-    );
+  const name = capitalizeWords(safeGetField(basics, 'name', 'companyName')).slice(0, 60);
+  const displayName = capitalizeWords(
+    safeGetField(basics, 'displayName', 'display_name'),
+  ).slice(0, 30);
+  const companyName = capitalizeWords(
+    safeGetField(basics,  'legalCompanyName','companyName', 'company_name'),
+  ).slice(0, 30);
+  const primaryCompanyName = capitalizeWords(
+    safeGetField(basics, 'primaryCompanyName', 'primaryCompany'),
+  ).slice(0, 25);
+  const subVendor = capitalizeWords(safeGetField(basics, 'subVendor', 'sub_vendor')).slice(
+    0,
+    20,
+  );
+  
+  // ✅ FIX 1: Extract contactPerson
+  const contactPerson = capitalizeWords(
+    safeGetField(basics, 'contactPerson', 'contactPersonName', 'primaryContactName')
+  ).slice(0, 100);
 
-    const vendorCode = sanitizeDigitsOnly(
-      safeGetField(basics, 'vendorCode', 'vendor_code'),
-    ).slice(0, 9);
+  const vendorCode = sanitizeDigitsOnly(
+    safeGetField(basics, 'vendorCode', 'vendor_code'),
+  ).slice(0, 9);
 
-    const vendorPhoneStr = sanitizeDigitsOnly(
-      safeGetField(basics, 'vendorPhoneNumber', 'vendorPhone', 'primaryContactPhone'),
-    ).slice(0, 10);
-    const vendorPhoneNum = Number(
-      clampNumericString(vendorPhoneStr, 1000000000, 9999999999, 10) || 0,
-    );
+  const vendorPhoneStr = sanitizeDigitsOnly(
+    safeGetField(basics, 'vendorPhoneNumber', 'vendorPhone', 'primaryContactPhone'),
+  ).slice(0, 10);
+  const vendorPhoneNum = Number(
+    clampNumericString(vendorPhoneStr, 1000000000, 9999999999, 10) || 0,
+  );
 
-    const vendorEmail = safeGetField(
-      basics,
-      'vendorEmailAddress',
-      'vendorEmail',
-      'primaryContactEmail',
-    ).trim();
-    const gstNo = safeGetField(basics, 'gstin', 'gstNo', 'gst')
-      .toUpperCase()
-      .replace(/\s+/g, '')
-      .slice(0, 15);
-    const address = safeGetField(basics, 'address').trim().slice(0, 150);
+  const vendorEmail = safeGetField(
+    basics,
+    'vendorEmailAddress',
+    'vendorEmail',
+    'primaryContactEmail',
+  ).trim();
+  const gstNo = safeGetField(basics, 'gstin', 'gstNo', 'gst')
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .slice(0, 15);
+  const address = safeGetField(basics, 'address').trim().slice(0, 150);
+  
+  // ✅ FIX 2: Extract city from geo
+  const city = String(geo.city ?? '').trim().slice(0, 50);
+  
+  // ✅ FIX 3: Extract rating from basics
+  const rating = Number(safeGetField(basics, 'rating')) || 4;
+  
+  // ✅ FIX 4: Extract service mode (FTL/LTL)
+  const serviceMode = safeGetField(basics, 'serviceMode', 'service_mode') || 'FTL';
 
-    const volData =
-      volumetric.volumetric || (volumetric as any).state || (volumetric as any).data || {};
-    const volUnit =
-      safeGetField(volData, 'unit', 'volumetricUnit', 'selectedUnit') || 'cm';
+  // const volData =
+  //   volumetric.volumetric || (volumetric as any).state || (volumetric as any).data || {};
+  // const volUnit =
+  //   safeGetField(volData, 'unit', 'volumetricUnit', 'selectedUnit') || 'cm';
 
-    emitDebug('VOLUMETRIC_DATA_DEBUG', {
-      volData,
-      volUnit,
-      fullVolumetricHook: volumetric,
-    });
+  // emitDebug('VOLUMETRIC_DATA_DEBUG', {
+  //   volData,
+  //   volUnit,
+  //   fullVolumetricHook: volumetric,
+  // });
 
-    const volumetricBits =
-      volUnit === 'cm' || volUnit === 'centimeters'
-        ? {
-            divisor:
-              safeGetNumber(volData, 0, 'volumetricDivisor', 'divisor') || null,
-            cftFactor: null as number | null,
-          }
-        : {
-            divisor: null as number | null,
-            cftFactor: safeGetNumber(volData, 0, 'cftFactor', 'factor') || null,
-          };
+  // const volumetricBits =
+  //   volUnit === 'cm' || volUnit === 'centimeters'
+  //     ? {
+  //         divisor:
+  //           safeGetNumber(volData, 0, 'volumetricDivisor', 'divisor') || null,
+  //         cftFactor: null as number | null,
+  //       }
+  //     : {
+  //         divisor: null as number | null,
+  //         cftFactor: safeGetNumber(volData, 0, 'cftFactor', 'factor') || null,
+  //       };
 
-    emitDebug('VOLUMETRIC_BITS_MAPPED', volumetricBits);
+  // ✅ FIXED: Direct access to volumetric.state
+const volState = volumetric.state || {};
+const volUnit = volState.unit || 'cm';
 
-    const parseCharge = (
-      val: any,
-      min = 0,
-      max = 100000,
-      digitLimit?: number,
-    ): number => {
-      if (val === undefined || val === null || val === '') return 0;
-      const s = String(val);
-      const digitsOnly = sanitizeDigitsOnly(s);
-      const clamped = clampNumericString(digitsOnly, min, max, digitLimit);
-      return Number(clamped || 0);
-    };
+emitDebug('VOLUMETRIC_DATA_DEBUG', {
+  volState,
+  volUnit,
+  fullVolumetricHook: volumetric,
+});
 
-    const c = charges.charges || {};
-    const priceRate = {
-      minWeight: parseCharge(
-        safeGetNumber(c, 0, 'minChargeableWeight', 'minWeight'),
-        0,
-        10000,
-        5,
-      ),
-      docketCharges: parseCharge(
-        safeGetNumber(c, 0, 'docketCharges'),
-        0,
-        10000,
-        5,
-      ),
-      fuel: parseCharge(
-        safeGetNumber(c, 0, 'fuelSurcharge', 'fuel'),
-        0,
-        50,
-        2,
-      ),
+const volumetricBits =
+  volUnit === 'cm'
+    ? {
+        divisor: volState.volumetricDivisor || null,
+        cftFactor: null as number | null,
+      }
+    : {
+        divisor: null as number | null,
+        cftFactor: volState.cftFactor || null,
+      };
 
-      rovCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.rovCharges || c, 0, 'variable', 'rovVariable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.rovCharges || c, 0, 'fixed', 'rovFixed'),
-          0,
-          100000,
-        ),
-      },
-      codCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.codCharges || c, 0, 'variable', 'codVariable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.codCharges || c, 0, 'fixed', 'codFixed'),
-          0,
-          100000,
-        ),
-      },
-      topayCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.topayCharges || c, 0, 'variable', 'topayVariable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.topayCharges || c, 0, 'fixed', 'topayFixed'),
-          0,
-          100000,
-        ),
-      },
-      handlingCharges: {
-        variable: parseCharge(
-          safeGetNumber(
-            c.handlingCharges || c,
-            0,
-            'variable',
-            'handlingVariable',
-          ),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.handlingCharges || c, 0, 'fixed', 'handlingFixed'),
-          0,
-          100000,
-        ),
-        threshholdweight: parseCharge(
-          safeGetNumber(
-            c.handlingCharges || c,
-            0,
-            'threshholdweight',
-            'handlingThresholdWeight',
-            'thresholdWeight',
-          ),
-          0,
-          100000,
-        ),
-      },
-      appointmentCharges: {
-        variable: parseCharge(
-          safeGetNumber(
-            c.appointmentCharges || c,
-            0,
-            'variable',
-            'appointmentVariable',
-          ),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.appointmentCharges || c, 0, 'fixed', 'appointmentFixed'),
-          0,
-          100000,
-        ),
-      },
+  emitDebug('VOLUMETRIC_BITS_MAPPED', volumetricBits);
 
-      ...volumetricBits,
-
-      minCharges: parseCharge(
-        safeGetNumber(c, 0, 'minimumCharges', 'minCharges'),
-        0,
-        100000,
-      ),
-      greenTax: parseCharge(
-        safeGetNumber(c, 0, 'greenTax', 'ngt'),
-        0,
-        100000,
-      ),
-      daccCharges: parseCharge(
-        safeGetNumber(c, 0, 'daccCharges'),
-        0,
-        100000,
-      ),
-      miscellanousCharges: parseCharge(
-        safeGetNumber(c, 0, 'miscCharges', 'miscellanousCharges'),
-        0,
-        100000,
-      ),
-
-      insuaranceCharges: {
-        variable: parseCharge(
-          safeGetNumber(
-            c.insuranceCharges || c.insuaranceCharges || c,
-            0,
-            'variable',
-            'insuranceVariable',
-          ),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(
-            c.insuranceCharges || c.insuaranceCharges || c,
-            0,
-            'fixed',
-            'insuranceFixed',
-          ),
-          0,
-          100000,
-        ),
-      },
-      odaCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.odaCharges || c, 0, 'variable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.odaCharges || c, 0, 'fixed'),
-          0,
-          100000,
-        ),
-      },
-      prepaidCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.prepaidCharges || c, 0, 'variable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.prepaidCharges || c, 0, 'fixed'),
-          0,
-          100000,
-        ),
-      },
-      fmCharges: {
-        variable: parseCharge(
-          safeGetNumber(c.fmCharges || c, 0, 'variable'),
-          0,
-          100000,
-        ),
-        fixed: parseCharge(
-          safeGetNumber(c.fmCharges || c, 0, 'fixed'),
-          0,
-          100000,
-        ),
-      },
-    };
-
-    // Use wizard data if available, fallback to legacy localStorage
-    const priceChart = (wizardData?.priceMatrix || zpm?.priceMatrix || {}) as PriceMatrix;
-
-    const pincodeStr = String(geo.pincode ?? '')
-      .replace(/\D+/g, '')
-      .slice(0, 6);
-    const pincodeNum = Number(pincodeStr || 0);
-
-    const payloadForApi = {
-      customerID: getCustomerIDFromToken(),
-      companyName: companyName.trim(),
-      vendorCode: vendorCode,
-      vendorPhone: vendorPhoneNum,
-      vendorEmail: vendorEmail,
-      gstNo,
-      mode: transportMode || 'road',
-      address,
-      state: String(geo.state ?? '').toUpperCase(),
-      pincode: pincodeNum,
-      human: { name, displayName, primaryCompanyName, subVendor },
-      prices: { priceRate, priceChart },
-    };
-
-    return payloadForApi;
+  const parseCharge = (
+    val: any,
+    min = 0,
+    max = 100000,
+    digitLimit?: number,
+  ): number => {
+    if (val === undefined || val === null || val === '') return 0;
+    const s = String(val);
+    const digitsOnly = sanitizeDigitsOnly(s);
+    const clamped = clampNumericString(digitsOnly, min, max, digitLimit);
+    return Number(clamped || 0);
   };
+
+     const c = charges.charges || {};
+
+  // 🔍 Normalize all toggle-based groups ONCE using your helper
+  const rovNorm        = normalizeChargeGroup(c.rovCharges);
+  const codNorm        = normalizeChargeGroup(c.codCharges);
+  const topayNorm = normalizeChargeGroup(c.toPayCharges);  // ✅ Capital P
+  const handlingNorm   = normalizeChargeGroup(c.handlingCharges);
+  const appointNorm    = normalizeChargeGroup(c.appointmentCharges);
+  const insuranceNorm  = normalizeChargeGroup(c.insuranceCharges || c.insuaranceCharges);
+  const odaNorm        = normalizeChargeGroup(c.odaCharges);
+  const prepaidNorm    = normalizeChargeGroup(c.prepaidCharges);
+  const fmNorm         = normalizeChargeGroup(c.fmCharges);
+
+  // ✅ serviceMode + volumetricUnit + all simple numeric charges
+  const priceRate = {
+    serviceMode: serviceMode,
+    volumetricUnit: volUnit,
+
+    // simple one–value fields
+    minWeight: parseCharge(
+      safeGetNumber(c, 0, 'minWeightKg'),  // ✅ Correct field name
+      0,
+      10000,
+      5,
+    ),
+    docketCharges: parseCharge(
+      safeGetNumber(c, 0, 'docketCharges'),
+      0,
+      10000,
+      5,
+    ),
+    fuel: parseCharge(
+      safeGetNumber(c, 0, 'fuelSurchargePct'),  // ✅ Correct field name
+      0,
+      50,
+      2,
+    ),
+
+    // 🔁 ROV / COD / To-Pay etc – use normalized values
+    rovCharges: {
+      fixed:    parseCharge(rovNorm.fixed,    0, 100000),
+      variable: parseCharge(rovNorm.variable, 0, 100000),
+    },
+    codCharges: {
+      fixed:    parseCharge(codNorm.fixed,    0, 100000),
+      variable: parseCharge(codNorm.variable, 0, 100000),
+    },
+    topayCharges: {
+      fixed:    parseCharge(topayNorm.fixed,    0, 100000),
+      variable: parseCharge(topayNorm.variable, 0, 100000),
+    },
+    handlingCharges: {
+      fixed:    parseCharge(handlingNorm.fixed,    0, 100000),
+      variable: parseCharge(handlingNorm.variable, 0, 100000),
+      threshholdweight: parseCharge(
+        safeGetNumber(
+          c.handlingCharges || c,
+          0,
+          'threshholdweight',
+          'handlingThresholdWeight',
+          'thresholdWeight',
+        ),
+        0,
+        100000,
+      ),
+    },
+    appointmentCharges: {
+      fixed:    parseCharge(appointNorm.fixed,    0, 100000),
+      variable: parseCharge(appointNorm.variable, 0, 100000),
+    },
+
+    // ====== volumetric (see next section) ======
+    ...volumetricBits,
+
+    // basic numeric add-ons
+    minCharges: parseCharge(
+      safeGetNumber(c, 0, 'minimumCharges', 'minCharges'),
+      0,
+      100000,
+    ),
+    greenTax: parseCharge(
+      safeGetNumber(c, 0, 'greenTax', 'ngt'),
+      0,
+      100000,
+    ),
+    daccCharges: parseCharge(
+      safeGetNumber(c, 0, 'daccCharges'),
+      0,
+      100000,
+    ),
+    miscellanousCharges: parseCharge(
+      safeGetNumber(c, 0, 'miscCharges', 'miscellanousCharges'),
+      0,
+      100000,
+    ),
+
+    insuaranceCharges: {
+      fixed:    parseCharge(insuranceNorm.fixed,    0, 100000),
+      variable: parseCharge(insuranceNorm.variable, 0, 100000),
+    },
+    odaCharges: {
+      fixed:    parseCharge(odaNorm.fixed,    0, 100000),
+      variable: parseCharge(odaNorm.variable, 0, 100000),
+    },
+    prepaidCharges: {
+      fixed:    parseCharge(prepaidNorm.fixed,    0, 100000),
+      variable: parseCharge(prepaidNorm.variable, 0, 100000),
+    },
+    fmCharges: {
+      fixed:    parseCharge(fmNorm.fixed,    0, 100000),
+      variable: parseCharge(fmNorm.variable, 0, 100000),
+    },
+
+    hamaliCharges: parseCharge(
+      safeGetNumber(c, 0, 'hamaliCharges', 'hamali'),
+      0,
+      100000,
+    ),
+  };
+
+
+
+  // Use wizard data if available, fallback to legacy localStorage
+  const priceChart = (wizardData?.priceMatrix || zpm?.priceMatrix || {}) as PriceMatrix;
+  
+  // ✅ FIX 7: Extract selected zones from wizard
+  const selectedZones = wizardData?.selectedZones || zpm?.selectedZones || [];
+
+  const pincodeStr = String(geo.pincode ?? '')
+    .replace(/\D+/g, '')
+    .slice(0, 6);
+  const pincodeNum = Number(pincodeStr || 0);
+
+  // ✅ AUTO-ENABLE if user entered any values
+  const hasInvoicePercentage = invoicePercentage && Number(invoicePercentage) > 0;
+  const hasInvoiceMinAmount = invoiceMinAmount && Number(invoiceMinAmount) > 0;
+  const invoiceAutoEnabled = hasInvoicePercentage || hasInvoiceMinAmount;
+
+  const payloadForApi = {
+    customerID: getCustomerIDFromToken(),
+    companyName: companyName.trim(),
+    contactPerson: contactPerson,      // ✅ NEW - at root level
+    vendorCode: vendorCode,
+    vendorPhone: vendorPhoneNum,
+    vendorEmail: vendorEmail,
+    gstNo,
+    mode: transportMode || 'road',
+    address,
+    state: String(geo.state ?? '').toUpperCase(),
+    pincode: pincodeNum,
+    city: city,                         // ✅ NEW - at root level
+    rating: rating,                     // ✅ NEW - at root level
+    subVendor: subVendor,               // ✅ NEW - at root level (not nested)
+    selectedZones: selectedZones,       // ✅ NEW - at root level
+    human: { name, displayName, primaryCompanyName },  // Removed subVendor from here
+    prices: { priceRate, priceChart },
+    
+    invoiceValueCharges: {
+      enabled: invoiceAutoEnabled,
+      percentage: Number(invoicePercentage || 0),
+      minimumAmount: Number(invoiceMinAmount || 0),
+      description: 'Invoice Value Handling Charges',
+    },
+  };
+  
+  console.log('🔍 FINAL PAYLOAD:', payloadForApi);
+  return payloadForApi;
+};
 
   // ===== Submit =====
   const handleSubmit = async (e: React.FormEvent) => {
@@ -820,25 +1001,38 @@ export const AddVendor: React.FC = () => {
     setIsSubmitting(true);
     try {
       const payloadForApi = buildPayloadForApi();
+      console.log('🔍 INVOICE DEBUG:', {
+    invoicePercentage,
+    invoiceMinAmount,
+    invoiceUseMax,
+  });
+  // 👆 JUST THIS ONE LINE
       emitDebug('SUBMIT_PAYLOAD_FOR_API', payloadForApi);
       console.debug('[SUBMIT] payloadForApi', payloadForApi);
-
+ 
       const fd = new FormData();
-      fd.append('customerID', String(payloadForApi.customerID || ''));
-      fd.append('companyName', payloadForApi.companyName);
-      fd.append('vendorCode', payloadForApi.vendorCode);
-      fd.append('vendorPhone', String(payloadForApi.vendorPhone));
-      fd.append('vendorEmail', payloadForApi.vendorEmail);
-      fd.append('gstNo', payloadForApi.gstNo);
-      fd.append('mode', payloadForApi.mode);
-      fd.append('address', payloadForApi.address);
-      fd.append('state', payloadForApi.state);
-      fd.append('pincode', String(payloadForApi.pincode));
-      fd.append('rating', '3'); // Default rating
-      fd.append('priceRate', JSON.stringify(payloadForApi.prices.priceRate));
-      fd.append('priceChart', JSON.stringify(payloadForApi.prices.priceChart));
-      if (priceChartFile) fd.append('priceChart', priceChartFile);
-      fd.append('vendorJson', JSON.stringify(payloadForApi));
+fd.append('customerID', String(payloadForApi.customerID || ''));
+fd.append('companyName', payloadForApi.companyName);
+fd.append('contactPerson', payloadForApi.contactPerson);              // ✅ NEW
+fd.append('vendorCode', payloadForApi.vendorCode);
+fd.append('vendorPhone', String(payloadForApi.vendorPhone));
+fd.append('vendorEmail', payloadForApi.vendorEmail);
+fd.append('gstNo', payloadForApi.gstNo);
+fd.append('mode', payloadForApi.mode);
+fd.append('address', payloadForApi.address);
+fd.append('state', payloadForApi.state);
+fd.append('pincode', String(payloadForApi.pincode));
+fd.append('city', payloadForApi.city);                                // ✅ NEW
+fd.append('rating', String(payloadForApi.rating));                    // ✅ FIXED - use actual rating
+fd.append('subVendor', payloadForApi.subVendor || '');                // ✅ NEW
+fd.append('selectedZones', JSON.stringify(payloadForApi.selectedZones)); // ✅ NEW
+fd.append('priceRate', JSON.stringify(payloadForApi.prices.priceRate));
+fd.append('priceChart', JSON.stringify(payloadForApi.prices.priceChart));
+if (priceChartFile) fd.append('priceChart', priceChartFile);
+fd.append('vendorJson', JSON.stringify(payloadForApi));
+
+
+
 
       const token = getAuthToken();
       const url = `${API_BASE}/api/transporter/addtiedupcompanies`;
@@ -880,6 +1074,10 @@ export const AddVendor: React.FC = () => {
       }
       setPriceChartFile(null);
       setTransportMode('road');
+      setInvoicePercentage('');
+      setInvoiceMinAmount('');
+      setInvoiceUseMax(false);
+      setInvoiceManualOverride(false);
       setZpm(null);
       setWizardValidation(null);
       setWizardStatus(null);
@@ -895,6 +1093,8 @@ export const AddVendor: React.FC = () => {
     }
   };
 
+
+
   // ===== Reset =====
   const handleReset = () => {
     if (!confirm('Reset the form? Unsaved changes will be lost.')) return;
@@ -908,7 +1108,12 @@ export const AddVendor: React.FC = () => {
     }
     setPriceChartFile(null);
     setTransportMode('road');
+    setInvoicePercentage('');
+    setInvoiceMinAmount('');
+    setInvoiceUseMax(false);
+    setInvoiceManualOverride(false);
     clearDraft();
+    clearWizard(); // ADD THIS
     toast.success('Form reset', { duration: 1200 });
   };
 
@@ -1029,6 +1234,105 @@ export const AddVendor: React.FC = () => {
               <div className="p-6 md:p-8">
                 <ChargesSection charges={charges} />
               </div>
+
+              {/* Invoice Value Charges Section (Placed Intelligently here) */}
+              {showInvoiceSection && (
+  <div className="p-6 md:p-8 bg-slate-50/60 border-t border-slate-200">
+    <div className="max-w-4xl">
+      <div className="flex items-center gap-2 mb-4">
+        <FileText className="w-5 h-5 text-blue-600" />
+        <h3 className="text-lg font-semibold text-slate-900">
+          Invoice Value Configuration
+        </h3>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Percentage Input */}
+        <div>
+          <label className="block text-sm font-medium text-slate-700 mb-1">
+            Invoice Value Percentage (%)
+          </label>
+          <div className="relative">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={invoicePercentage}
+              onChange={(e) => {
+                // Allow numbers and one dot
+                const val = e.target.value.replace(/[^0-9.]/g, '');
+                if ((val.match(/\./g) || []).length <= 1) {
+                  setInvoicePercentage(val);
+                  setInvoiceManualOverride(true);
+                }
+              }}
+              placeholder="0.00"
+              className="w-full rounded-lg border-slate-300 focus:border-blue-500 focus:ring-blue-500 pl-3 pr-8"
+            />
+            <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
+              <span className="text-slate-400 text-sm">%</span>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">Numeric values only.</p>
+        </div>
+
+        {/* Min Amount Input */}
+        <div>
+          <label className="block text-sm font-medium text-slate-700 mb-1">
+            Minimum Amount (₹)
+          </label>
+          <div className="relative">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={invoiceMinAmount}
+              onChange={(e) => {
+                const val = sanitizeDigitsOnly(e.target.value);
+                setInvoiceMinAmount(val);
+                setInvoiceManualOverride(true);
+              }}
+              placeholder="0"
+              className="w-full rounded-lg border-slate-300 focus:border-blue-500 focus:ring-blue-500 pl-3 pr-8"
+            />
+            <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
+              <span className="text-slate-400 text-sm">₹</span>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">Numeric values only.</p>
+        </div>
+      </div>
+
+      {/* UI Matching Toggle */}
+      <div className="mt-6 flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+        <div className="flex-1">
+          <span className="text-sm font-semibold text-slate-900">Calculation Method</span>
+          <p className="text-xs text-slate-500 mt-1">
+            Use the maximum of the percentage value and the minimum amount?
+          </p>
+        </div>
+        <div className="flex items-center gap-1 bg-slate-100 p-1.5 rounded-lg border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setInvoiceUseMax(true)}
+            className={`px-4 py-1.5 text-sm font-medium rounded-md transition-all shadow-sm ${
+              invoiceUseMax ? 'bg-white text-blue-600 ring-1 ring-black/5' : 'bg-transparent text-slate-500 hover:text-slate-700 shadow-none'
+            }`}
+          >
+            Yes, Use Max
+          </button>
+          <button
+            type="button"
+            onClick={() => setInvoiceUseMax(false)}
+            className={`px-4 py-1.5 text-sm font-medium rounded-md transition-all shadow-sm ${
+              !invoiceUseMax ? 'bg-white text-slate-900 ring-1 ring-black/5' : 'bg-transparent text-slate-500 hover:text-slate-700 shadow-none'
+            }`}
+          >
+            No
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+)}
+
 
               {/* Zone Price Matrix section with validation */}
               <div className="p-6 md:p-8 bg-slate-50/60">
@@ -1208,7 +1512,17 @@ export const AddVendor: React.FC = () => {
                     Reset Form
                   </span>
                 </button>
-
+                {/*
+                               <button
+                  type="button"
+                  onClick={() => setShowInvoiceSection((s) => !s)}
+                  className="px-5 py-3 bg-slate-200 text-slate-800 font-medium rounded-xl hover:bg-slate-300 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <EyeIcon className="w-5 h-5" />
+                    Show Invoice Value
+                  </span>
+                </button>*/}
                 <button
                   type="submit"
                   disabled={isSubmitting || (wizardValidation && !wizardValidation.isValid)}

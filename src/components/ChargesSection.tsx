@@ -1,13 +1,18 @@
 // src/components/ChargesSection.tsx
 /**
  * ChargesSection component
- * COMPLETE IMPLEMENTATION - ALL 6 TODO ITEMS:
+ * COMPLETE IMPLEMENTATION - ALL 6 TODO ITEMS + NEW UPDATES:
  * 1. ✅ All mandatory fields marked with red asterisk (*)
  * 2. ✅ Fuel surcharge custom input with 0-50 validation
  * 3. ✅ DACC Charges field added
  * 4. ✅ Divider element "Handling & Additional Charges"
  * 5. ✅ Layout reorganized as specified
  * 6. ✅ FIXED: COD/DOD and To-Pay toggles now independent
+ * 
+ * ✅ NEW UPDATES:
+ * - Removed placeholder "0" from basic charge fields
+ * - Added indigo colored borders (border-2 border-indigo-500) for visibility
+ * - Added prominent ROV = Invoice Value info box
  * 
  * Layout:
  * Row 1: Docket*, Min Weight*, Min Charges*
@@ -40,6 +45,16 @@ interface ChargesSectionProps {
  * Keep only digits and at most one dot. Remove leading zeros (but keep single '0').
  * Return a normalized string with at most `precision` decimal places.
  */
+
+const displayZeroAsBlank = (
+  val: string | number | null | undefined
+): string => {
+  if (val === 0 || val === '0' || val === null || val === undefined) {
+    return '';
+  }
+  return String(val);
+};
+
 function sanitizeDecimalString(raw: string, precision = 2) {
   if (!raw) return '';
   let s = String(raw).trim();
@@ -117,7 +132,8 @@ const SimpleChargeField: React.FC<SimpleChargeFieldProps> = ({
   precision = 2,
   required = false,
 }) => {
-  const displayed = value === null || value === undefined ? '' : String(value);
+    const displayed = displayZeroAsBlank(value);
+
 
   const handleTextChange = (raw: string) => {
     const clamped = clampDecimalString(raw, min, max, precision);
@@ -160,10 +176,10 @@ const SimpleChargeField: React.FC<SimpleChargeFieldProps> = ({
           onBlur={onBlur}
           inputMode="decimal"
           maxLength={maxLength}
-          className={`block w-full border rounded-lg shadow-sm pl-3 pr-8 py-2 text-sm text-slate-800 placeholder-slate-400
-                     focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                     ${error ? 'border-red-500 focus:ring-red-500' : 'border-slate-300 focus:ring-blue-500'}`}
-          placeholder={precision > 0 ? '0.00' : '0'}
+          className={`block w-full border-2 rounded-lg shadow-sm pl-3 pr-8 py-2 text-sm text-slate-800 placeholder-slate-400
+                     focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition bg-slate-50/70
+                     ${error ? 'border-red-500 focus:border-red-600' : 'border-indigo-500 focus:border-indigo-600'}`}
+          placeholder=""
           aria-invalid={!!error}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
@@ -194,6 +210,12 @@ export const ChargesSection: React.FC<ChargesSectionProps> = ({ charges }) => {
   // Handle fuel surcharge dropdown change
   const handleFuelDropdownChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const value = e.target.value;
+    if (value === '') {
+    // blank selection – keep it visually empty, but store 0
+    setIsCustomFuel(false);
+    setCharge('fuelSurchargePct', 0);
+    return;
+  }
     if (value === 'custom') {
       setIsCustomFuel(true);
       setCustomFuelValue(String(chargeValues.fuelSurchargePct || ''));
@@ -371,16 +393,30 @@ export const ChargesSection: React.FC<ChargesSectionProps> = ({ charges }) => {
           {!isCustomFuel ? (
             // Dropdown mode
             <div className="relative mt-1">
-              <select
-                id="fuelSurchargePct"
-                name="fuelSurchargePct"
-                value={chargeValues.fuelSurchargePct}
-                onChange={handleFuelDropdownChange}
-                onBlur={() => validateField('fuelSurchargePct')}
-                className={`block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800
-                           focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                           ${errors.fuelSurchargePct ? 'border-red-500 focus:ring-red-500' : 'border-slate-300 focus:ring-blue-500'}`}
-              >
+           <select
+  id="fuelSurchargePct"
+  name="fuelSurchargePct"
+ value={
+    chargeValues.fuelSurchargePct === 0 ||
+    
+    chargeValues.fuelSurchargePct === null ||
+    chargeValues.fuelSurchargePct === undefined
+      ? ''
+      : String(chargeValues.fuelSurchargePct)
+  }
+  onChange={handleFuelDropdownChange}
+  onBlur={() => validateField('fuelSurchargePct')}
+  className={`block w-full border border-indigo-400 rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800
+             focus:outline-none focus:ring-1 transition bg-slate-50/70
+             ${
+               errors.fuelSurchargePct
+                 ? 'border-red-500 focus:ring-red-500'
+                 : 'focus:ring-indigo-500'
+             }`}
+>
+
+  <option value="">{''}</option>
+
                 {FUEL_SURCHARGE_OPTIONS.map((option) => (
                   <option key={option} value={option}>
                     {option}%
@@ -394,25 +430,30 @@ export const ChargesSection: React.FC<ChargesSectionProps> = ({ charges }) => {
             <div className="mt-1 space-y-2">
               <div className="relative">
                 <input
-                  type="text"
-                  id="fuelSurchargePct"
-                  name="fuelSurchargePct"
-                  value={customFuelValue}
-                  onChange={handleCustomFuelChange}
-                  onBlur={handleCustomFuelBlur}
-                  onPaste={handleCustomFuelPaste}
-                  onKeyDown={(e) => {
-                    if (BLOCKED_KEYS.has(e.key)) {
-                      e.preventDefault();
-                    }
-                  }}
-                  inputMode="numeric"
-                  maxLength={2}
-                  className={`block w-full border rounded-lg shadow-sm pl-3 pr-8 py-2 text-sm text-slate-800 placeholder-slate-400
-                             focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                             ${errors.fuelSurchargePct ? 'border-red-500 focus:ring-red-500' : 'border-slate-300 focus:ring-blue-500'}`}
-                  placeholder="Enter 0-50"
-                />
+  type="text"
+  id="fuelSurchargePct"
+  name="fuelSurchargePct"
+  value={customFuelValue}
+  onChange={handleCustomFuelChange}
+  onBlur={handleCustomFuelBlur}
+  onPaste={handleCustomFuelPaste}
+  onKeyDown={(e) => {
+    if (BLOCKED_KEYS.has(e.key)) {
+      e.preventDefault();
+    }
+  }}
+  inputMode="numeric"
+  maxLength={2}
+  className={`block w-full border border-indigo-400 rounded-lg shadow-sm pl-3 pr-8 py-2 text-sm text-slate-800 placeholder-slate-400
+             focus:outline-none focus:ring-1 transition bg-slate-50/70
+             ${
+               errors.fuelSurchargePct
+                 ? 'border-red-500 focus:ring-red-500'
+                 : 'focus:ring-indigo-500'
+             }`}
+  placeholder="Enter 0-50"
+/>
+
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-500 pointer-events-none">
                   %
                 </span>
@@ -547,6 +588,31 @@ export const ChargesSection: React.FC<ChargesSectionProps> = ({ charges }) => {
 
         {/* Empty cell for 3-column grid alignment */}
         <div></div>
+
+        {/* ═══════════════════════════════════════════════════════════════ */}
+        {/* ✅ NEW: ROV = INVOICE VALUE INFO BOX */}
+        {/* ═══════════════════════════════════════════════════════════════ */}
+
+        <div className="md:col-span-2 lg:col-span-3 mt-4">
+          <div className="p-4 bg-blue-50 border-2 border-blue-500 rounded-lg">
+            <div className="flex items-start gap-3">
+              <div className="flex-shrink-0 w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-sm font-bold">
+                i
+              </div>
+              <div className="flex-1">
+                <h4 className="font-semibold text-blue-900 text-sm mb-1">
+                  ROV/FOV = Invoice Value Charges
+                </h4>
+                <p className="text-xs text-blue-800 leading-relaxed">
+                  The ROV (Risk of Value) charges you configure above will automatically be used 
+                  for invoice value calculations. The <strong>Variable (%)</strong> becomes the invoice percentage, 
+                  and <strong>Fixed (₹)</strong> becomes the minimum invoice amount. These values will be applied 
+                  to shipment invoice values when calculating total freight costs.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

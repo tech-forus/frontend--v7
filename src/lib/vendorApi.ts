@@ -49,7 +49,7 @@ function resolveApiBase(explicit?: string): string {
     : undefined;
   if (craBase) return stripTrailingSlash(String(craBase));
 
-  return "https://tester-backend-4nxc.onrender.com";
+  return "http://localhost:8000";
 }
 
 // Shared fetch wrapper

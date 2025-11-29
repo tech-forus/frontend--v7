@@ -556,7 +556,7 @@ useEffect(() => {
     if (!user || !token) return;
     try {
       const response = await axios.get(
-        `https://tester-backend-4nxc.onrender.com/api/transporter/getpackinglist?customerId=${
+        `http://localhost:8000/api/transporter/getpackinglist?customerId=${
           (user as any).customer._id
         }`,
         { headers: { Authorization: `Bearer ${token}` } }
@@ -577,7 +577,7 @@ useEffect(() => {
     if (window.confirm("Delete this preset permanently?")) {
       try {
         await axios.delete(
-          `https://tester-backend-4nxc.onrender.com/api/transporter/deletepackinglist/${presetId}`,
+          `http://localhost:8000/api/transporter/deletepackinglist/${presetId}`,
           {
             headers: { Authorization: `Bearer ${token}` },
           }
@@ -712,7 +712,7 @@ useEffect(() => {
 
     try {
       await axios.post(
-        `https://tester-backend-4nxc.onrender.com/api/transporter/savepackinglist`,
+        `http://localhost:8000/api/transporter/savepackinglist`,
         payload,
         {
           headers: { Authorization: `Bearer ${token}` },
@@ -786,39 +786,36 @@ useEffect(() => {
       return;
     }
 
-    // ✅ Invoice value: enforce 1 .. 10 crores
-    if (invoiceValue.trim() === "") {
-      setIsCalculating(false);
-      setInvoiceError("Please enter invoice value");
-      setError("Please enter invoice value");
-      return;
-    }
-    const inv = Number(invoiceValue);
-    if (!Number.isFinite(inv)) {
-      setIsCalculating(false);
-      setInvoiceError("Invoice value must be a number");
-      setError("Invoice value must be a number");
-      return;
-    }
-    if (inv < INVOICE_MIN) {
-      setIsCalculating(false);
-      setInvoiceError(`Minimum invoice value is ₹${INVOICE_MIN}`);
-      setError(`Minimum invoice value is ₹${INVOICE_MIN}`);
-      return;
-    }
-    if (inv > INVOICE_MAX) {
-      setIsCalculating(false);
-      setInvoiceError(
-        `Maximum invoice value is ₹${INVOICE_MAX.toLocaleString(
-          "en-IN"
-        )} (10 crores)`
-      );
-      setError(
-        `Maximum invoice value is ₹${INVOICE_MAX.toLocaleString(
-          "en-IN"
-        )} (10 crores)`
-      );
-      return;
+    // ✅ Invoice value: allow blank (use minimum value of 1), only validate limits if user entered something
+    let inv = INVOICE_MIN; // Default to minimum (1) when blank
+    if (invoiceValue.trim() !== "") {
+      inv = Number(invoiceValue);
+      if (!Number.isFinite(inv)) {
+        setIsCalculating(false);
+        setInvoiceError("Invoice value must be a number");
+        setError("Invoice value must be a number");
+        return;
+      }
+      if (inv < INVOICE_MIN) {
+        setIsCalculating(false);
+        setInvoiceError(`Minimum invoice value is ₹${INVOICE_MIN}`);
+        setError(`Minimum invoice value is ₹${INVOICE_MIN}`);
+        return;
+      }
+      if (inv > INVOICE_MAX) {
+        setIsCalculating(false);
+        setInvoiceError(
+          `Maximum invoice value is ₹${INVOICE_MAX.toLocaleString(
+            "en-IN"
+          )} (10 crores)`
+        );
+        setError(
+          `Maximum invoice value is ₹${INVOICE_MAX.toLocaleString(
+            "en-IN"
+          )} (10 crores)`
+        );
+        return;
+      }
     }
 
     const requestParams = {
@@ -842,7 +839,7 @@ useEffect(() => {
 
     try {
       const resp = await axios.post(
-        "https://tester-backend-4nxc.onrender.com/api/transporter/calculate",
+        "http://localhost:8000/api/transporter/calculate",
         {
           customerID: (user as any).customer._id,
           userogpincode: (user as any).customer.pincode,
@@ -1123,7 +1120,7 @@ useEffect(() => {
               type="text"
               inputMode="numeric"
               pattern="\d*"
-              placeholder="Enter invoice value"
+              placeholder="Enter invoice value (optional)"
               icon={<IndianRupee size={16} />}
               value={invoiceValue}
               onChange={(e) => {
@@ -1164,7 +1161,7 @@ useEffect(() => {
               error={invoiceError}
             />
             <p className="mt-1 text-xs text-slate-500">
-              Allowed range: ₹{INVOICE_MIN.toLocaleString("en-IN")} – ₹
+              Optional: Leave blank or enter ₹{INVOICE_MIN.toLocaleString("en-IN")} – ₹
               {INVOICE_MAX.toLocaleString("en-IN")} (10 crores)
             </p>
           </div>
@@ -1826,10 +1823,39 @@ useEffect(() => {
                     });
                   };
 
-                  const tiedUpVendors = processQuotes(data);
-                  const otherVendors = processQuotes(hiddendata);
+                  const tiedUpVendorsRaw = processQuotes(data);
+const otherVendorsRaw = processQuotes(hiddendata);
 
-                  const allProcessedQuotes = [...tiedUpVendors, ...otherVendors];
+const vendorKey = (q: any) =>
+  (q.transporterData?._id ||
+    q.transporterID ||
+    q.companyName ||
+    q.transporterName ||
+    ""
+  )
+    .toString()
+    .toLowerCase();
+
+const seenVendors = new Set<string>();
+
+const tiedUpVendors = tiedUpVendorsRaw.filter(q => {
+  const key = vendorKey(q);
+  if (!key) return true;
+  if (seenVendors.has(key)) return false;
+  seenVendors.add(key);
+  return true;
+});
+
+const otherVendors = otherVendorsRaw.filter(q => {
+  const key = vendorKey(q);
+  if (!key) return true;
+  if (seenVendors.has(key)) return false;
+  seenVendors.add(key);
+  return true;
+});
+
+const allProcessedQuotes = [...tiedUpVendors, ...otherVendors];
+
                   const priced = allProcessedQuotes
                     .map((q) => getQuotePrice(q))
                     .filter((n) => Number.isFinite(n) && n > 0);
@@ -2069,7 +2095,7 @@ const FineTuneModal = ({
 };
 
 // -----------------------------------------------------------------------------
-// Bifurcation Details (unchanged UI)
+// Bifurcation Details (with Invoice Value + Invoice Charges)
 // -----------------------------------------------------------------------------
 const BifurcationDetails = ({ quote }: { quote: any }) => {
   const formatCurrency = (value: number | undefined) =>
@@ -2087,13 +2113,16 @@ const BifurcationDetails = ({ quote }: { quote: any }) => {
     { label: "ODA Charges", keys: ["odaCharges", "oda_charges", "oda"] },
     { label: "Fuel Surcharge", keys: ["fuelCharges", "fuel_surcharge", "fuel"] },
     { label: "Handling Charges", keys: ["handlingCharges", "handling_charges", "handling"] },
-    { label: "Insurance Charges", keys: ["insuranceCharges", "insurance_charges", "insurance"] },
+    { label: "Insurance Charges", keys: ["insuaranceCharges", "insuranceCharges", "insurance_charges", "insurance"] },
     { label: "Green Tax", keys: ["greenTax", "green_tax", "green"] },
     { label: "Appointment Charges", keys: ["appointmentCharges", "appointment_charges", "appointment"] },
     { label: "Minimum Charges", keys: ["minCharges", "minimum_charges", "minimum"] },
     { label: "ROV Charges", keys: ["rovCharges", "rov_charges", "rov"] },
     { label: "FM Charges", keys: ["fmCharges", "fm_charges", "fm"] },
     { label: "Miscellaneous Charges", keys: ["miscCharges", "miscellaneous_charges", "misc"] },
+
+    // 🔥 NEW: Invoice value based surcharge row
+    { label: "Invoice Value Charges", keys: ["invoiceAddon", "invoiceValueCharge"] },
   ];
 
   const getChargeValue = (keys: string[]) => {
@@ -2118,6 +2147,7 @@ const BifurcationDetails = ({ quote }: { quote: any }) => {
       transition={{ duration: 0.3, ease: "easeInOut" }}
       className="overflow-hidden"
     >
+      {/* Cost breakdown (only for normal LTL vendors) */}
       {!isFTLVendor && (
         <div className="border-t border-slate-200 mt-4 pt-4">
           <h4 className="font-semibold text-slate-700 mb-3">Cost Breakdown</h4>
@@ -2127,14 +2157,42 @@ const BifurcationDetails = ({ quote }: { quote: any }) => {
               return value > 0 ? (
                 <div key={item.label} className="flex justify-between">
                   <span className="text-slate-500">{item.label}:</span>
-                  <span className="font-medium text-slate-800">{formatCurrency(value)}</span>
+                  <span className="font-medium text-slate-800">
+                    {formatCurrency(value)}
+                  </span>
                 </div>
               ) : null;
             })}
           </div>
+
+          {/* 🔍 Show what invoice value was used for the surcharge */}
+          {typeof quote.invoiceValue === "number" && quote.invoiceValue > 0 && (
+            <div className="mt-4 flex justify-between text-sm">
+              <span className="text-slate-500">Invoice Value (used for charges):</span>
+              <span className="font-semibold text-slate-900">
+                {new Intl.NumberFormat("en-IN", {
+                  style: "currency",
+                  currency: "INR",
+                  minimumFractionDigits: 0,
+                  maximumFractionDigits: 0,
+                }).format(quote.invoiceValue)}
+              </span>
+            </div>
+          )}
+
+          {/* Optional: show total before invoice charges, if backend sent it */}
+          {typeof quote.totalChargesWithoutInvoiceAddon === "number" && (
+            <div className="mt-1 flex justify-between text-xs text-slate-500">
+              <span>Total before Invoice Value Charges:</span>
+              <span className="font-semibold text-slate-800">
+                {formatCurrency(quote.totalChargesWithoutInvoiceAddon)}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
+      {/* Shipment Info (unchanged) */}
       <div className={`border-t border-slate-200 mt-4 pt-4`}>
         <h4 className="font-semibold text-slate-700 mb-3">Shipment Info</h4>
 
@@ -2146,8 +2204,8 @@ const BifurcationDetails = ({ quote }: { quote: any }) => {
                 const weight =
                   quote.chargeableWeight ?? quote.actualWeight ?? quote.weight ?? 0;
                 return typeof weight === "number" && isFinite(weight)
-                  ? weight.toFixed(2)
-                  : "0.00";
+                  ? Math.ceil(weight)
+                  : "0";
               })()}{" "}
               Kg
             </span>
@@ -2251,6 +2309,7 @@ const BifurcationDetails = ({ quote }: { quote: any }) => {
   );
 };
 
+
 // -----------------------------------------------------------------------------
 // Result Card
 // -----------------------------------------------------------------------------
@@ -2337,7 +2396,7 @@ if (quote.isHidden && !isSubscribed) {
           </div>
         </div>
 
-        {/* CTA visible with “Subscribe to Get Details” */}
+        {/* CTA visible with "Subscribe to Get Details" */}
         <div className="md:col-span-2 flex md:justify-end">
           <Link
             to={BUY_ROUTE}

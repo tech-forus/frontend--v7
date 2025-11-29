@@ -96,6 +96,18 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
       setSuggestions([]);
     }
     setSelectedIndex(-1);
+
+    // Auto-validate and select when 6 digits are entered
+    if (digitsOnly.length === 6 && /^[1-9]\d{5}$/.test(digitsOnly)) {
+      const exists = getByPincode(digitsOnly);
+      if (exists) {
+        setIsUserSelected(true);
+        setLastValidValue(digitsOnly);
+        setTimeout(() => {
+          setIsOpen(false);
+        }, 100);
+      }
+    }
   };
 
   const handleFocus = () => {
@@ -109,11 +121,12 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
 
       if (value.length >= 3) setHasAttemptedSelection(true);
 
-      // basic format validation + keep last valid
-      if (value && !/^[1-9]\d{5}$/.test(value)) {
-        if (lastValidValue) onChange(lastValidValue);
-      } else if (value && /^[1-9]\d{5}$/.test(value)) {
-        setLastValidValue(value);
+      // Just update last valid value if current is valid, but DON'T revert
+      if (value && /^[1-9]\d{5}$/.test(value)) {
+        const exists = getByPincode(value);
+        if (exists) {
+          setLastValidValue(value);
+        }
       }
 
       setTouched(true);               // mark interacted on blur as well
@@ -134,7 +147,19 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!isOpen || suggestions.length === 0) return;
+    if (!isOpen || suggestions.length === 0) {
+      // If not open but user presses Enter with 6 valid digits, validate and select
+      if (e.key === 'Enter' && value.length === 6 && /^[1-9]\d{5}$/.test(value)) {
+        const exists = getByPincode(value);
+        if (exists) {
+          setIsUserSelected(true);
+          setLastValidValue(value);
+          setIsOpen(false);
+          inputRef.current?.blur();
+        }
+      }
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault();
@@ -148,6 +173,15 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
         e.preventDefault();
         if (selectedIndex >= 0 && selectedIndex < suggestions.length) {
           handleSuggestionSelect(suggestions[selectedIndex]);
+        } else if (value.length === 6 && /^[1-9]\d{5}$/.test(value)) {
+          // If no suggestion selected but 6 valid digits, validate and select
+          const exists = getByPincode(value);
+          if (exists) {
+            setIsUserSelected(true);
+            setLastValidValue(value);
+            setIsOpen(false);
+            inputRef.current?.blur();
+          }
         }
         break;
       case 'Escape':
@@ -167,7 +201,7 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
   };
 
   const isValidFormat = value && /^[1-9]\d{5}$/.test(value);
-  const formatError = validatePincode(value); // computed, but we’ll **not show** until touched
+  const formatError = validatePincode(value); // computed, but we'll **not show** until touched
 
   const pincodeExists = value.length === 6 && !!getByPincode(value);
 
@@ -213,7 +247,7 @@ const PincodeAutocomplete: React.FC<PincodeAutocompleteProps> = ({
   }, []);
 
   // ----------- UI gates -----------
-  const shouldShowError = touched; // ⬅️ this is the “pause” before showing errors
+  const shouldShowError = touched; // ⬅️ this is the "pause" before showing errors
 
   const inputHasErrorUI =
     shouldShowError && (Boolean(error) || Boolean(formatError) || isInvalidPincode);

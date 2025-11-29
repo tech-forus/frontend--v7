@@ -28,6 +28,8 @@ export interface VendorBasics {
   primaryContactPhone: string;
   primaryContactEmail: string;
   address: string;
+   serviceMode: 'FTL' | 'LTL' | null;
+  companyRating: number | null;
 }
 
 /**

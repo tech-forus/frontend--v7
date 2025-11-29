@@ -44,34 +44,35 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
       </h2>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Company Name */}
+
+             {/* Legal Company Name */}
         <div>
           <label
-            htmlFor="companyName"
+            htmlFor="legalCompanyName"
             className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
           >
-            Company Name <span className="text-red-500">*</span>
+            Legal Company Name <span className="text-red-500">*</span>
           </label>
           <input
             type="text"
-            id="companyName"
-            name="companyName"
-            value={basics.companyName}
-            onChange={(e) => setField('companyName', e.target.value.slice(0, 30))}
-            onBlur={() => validateField('companyName')}
-            maxLength={30}
+            id="legalCompanyName"
+            name="legalCompanyName"
+            value={basics.legalCompanyName}
+            onChange={(e) => setField('legalCompanyName', e.target.value.slice(0, 60))}
+            onBlur={() => validateField('legalCompanyName')}
+            maxLength={60}
             className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
                        focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
                        ${
-                         errors.companyName
+                         errors.legalCompanyName
                            ? 'border-red-500 focus:ring-red-500'
                            : 'border-slate-300 focus:ring-blue-500'
                        }`}
-            placeholder="Enter company name"
+            placeholder="Enter legal company name"
             required
           />
-          {errors.companyName && (
-            <p className="mt-1 text-xs text-red-600">{errors.companyName}</p>
+          {errors.legalCompanyName && (
+            <p className="mt-1 text-xs text-red-600">{errors.legalCompanyName}</p>
           )}
         </div>
 
@@ -88,11 +89,13 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
             id="contactPersonName"
             name="contactPersonName"
             value={basics.contactPersonName}
-            onChange={(e) => {
-              // Allow only alphabets, space, hyphen, apostrophe
-              const value = e.target.value.replace(/[^a-zA-Z\s\-']/g, '').slice(0, 30);
-              setField('contactPersonName', value);
-            }}
+               onChange={(e) => {
+      // Allow only alphabets, space, hyphen, apostrophe, then FORCE UPPERCASE
+      const raw = e.target.value.replace(/[^a-zA-Z\s\-']/g, '').slice(0, 30);
+      const value = raw.toUpperCase();
+      setField('contactPersonName', value);
+    }}
+
             onBlur={() => validateField('contactPersonName')}
             maxLength={30}
             className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
@@ -163,7 +166,11 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
             id="vendorEmailAddress"
             name="vendorEmailAddress"
             value={basics.vendorEmailAddress}
-            onChange={(e) => setField('vendorEmailAddress', e.target.value)}
+               onChange={(e) => {
+      const value = e.target.value.toLowerCase();
+      setField('vendorEmailAddress', value);
+    }}
+
             onBlur={() => validateField('vendorEmailAddress')}
             className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
                        focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
@@ -188,7 +195,7 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
             htmlFor="gstin"
             className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
           >
-            GST Number (Optional)
+            GST Number
           </label>
           <input
             type="text"
@@ -220,69 +227,7 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
           )}
         </div>
 
-        {/* Legal Company Name */}
-        <div>
-          <label
-            htmlFor="legalCompanyName"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Legal Company Name <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="text"
-            id="legalCompanyName"
-            name="legalCompanyName"
-            value={basics.legalCompanyName}
-            onChange={(e) => setField('legalCompanyName', e.target.value.slice(0, 60))}
-            onBlur={() => validateField('legalCompanyName')}
-            maxLength={60}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.legalCompanyName
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="Enter legal company name"
-            required
-          />
-          {errors.legalCompanyName && (
-            <p className="mt-1 text-xs text-red-600">{errors.legalCompanyName}</p>
-          )}
-        </div>
-
-        {/* Display Name */}
-        <div>
-          <label
-            htmlFor="displayName"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Display Name <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="text"
-            id="displayName"
-            name="displayName"
-            value={basics.displayName}
-            onChange={(e) => setField('displayName', e.target.value.slice(0, 30))}
-            onBlur={() => validateField('displayName')}
-            maxLength={30}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.displayName
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="Enter display name"
-            required
-          />
-          {errors.displayName && (
-            <p className="mt-1 text-xs text-red-600">{errors.displayName}</p>
-          )}
-        </div>
-
-        {/* Sub Vendor */}
+              {/* Sub Vendor */}
         <div>
           <label
             htmlFor="subVendor"
@@ -295,7 +240,12 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
             id="subVendor"
             name="subVendor"
             value={basics.subVendor}
-            onChange={(e) => setField('subVendor', e.target.value.slice(0, 20))}
+            onChange={(e) => {
+              // allow alphabets, spaces, hyphens, apostrophes — then FORCE UPPERCASE
+              const raw = e.target.value.replace(/[^a-zA-Z\s\-']/g, '').slice(0, 20);
+              const value = raw.toUpperCase();
+              setField('subVendor', value);
+            }}
             onBlur={() => validateField('subVendor')}
             maxLength={20}
             className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
@@ -348,138 +298,6 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
           )}
         </div>
 
-        {/* Primary Contact Name */}
-        <div>
-          <label
-            htmlFor="primaryContactName"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Primary Contact Name <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="text"
-            id="primaryContactName"
-            name="primaryContactName"
-            value={basics.primaryContactName}
-            onChange={(e) => {
-              // Allow only alphabets, space, hyphen, apostrophe
-              const value = e.target.value.replace(/[^a-zA-Z\s\-']/g, '').slice(0, 25);
-              setField('primaryContactName', value);
-            }}
-            onBlur={() => validateField('primaryContactName')}
-            maxLength={25}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.primaryContactName
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="Enter primary contact name"
-            required
-          />
-          {errors.primaryContactName && (
-            <p className="mt-1 text-xs text-red-600">{errors.primaryContactName}</p>
-          )}
-        </div>
-
-        {/* Primary Contact Phone */}
-        <div>
-          <label
-            htmlFor="primaryContactPhone"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Primary Contact Phone <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="text"
-            id="primaryContactPhone"
-            name="primaryContactPhone"
-            value={basics.primaryContactPhone}
-            onChange={(e) => {
-              // Only allow digits
-              const value = e.target.value.replace(/\D/g, '').slice(0, 10);
-              setField('primaryContactPhone', value);
-            }}
-            onBlur={() => validateField('primaryContactPhone')}
-            inputMode="numeric"
-            maxLength={10}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.primaryContactPhone
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="10-digit phone number"
-            required
-          />
-          {errors.primaryContactPhone && (
-            <p className="mt-1 text-xs text-red-600">{errors.primaryContactPhone}</p>
-          )}
-        </div>
-
-        {/* Primary Contact Email */}
-        <div>
-          <label
-            htmlFor="primaryContactEmail"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Primary Contact Email <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="email"
-            id="primaryContactEmail"
-            name="primaryContactEmail"
-            value={basics.primaryContactEmail}
-            onChange={(e) => setField('primaryContactEmail', e.target.value)}
-            onBlur={() => validateField('primaryContactEmail')}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.primaryContactEmail
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="email@example.com"
-            required
-          />
-          {errors.primaryContactEmail && (
-            <p className="mt-1 text-xs text-red-600">{errors.primaryContactEmail}</p>
-          )}
-        </div>
-
-        {/* Address - FULL WIDTH (md:col-span-2) */}
-        <div className="md:col-span-2">
-          <label
-            htmlFor="address"
-            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
-          >
-            Address <span className="text-red-500">*</span>
-          </label>
-          <textarea
-            id="address"
-            name="address"
-            value={basics.address}
-            onChange={(e) => setField('address', e.target.value.slice(0, 150))}
-            onBlur={() => validateField('address')}
-            maxLength={150}
-            rows={2}
-            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
-                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
-                       ${
-                         errors.address
-                           ? 'border-red-500 focus:ring-red-500'
-                           : 'border-slate-300 focus:ring-blue-500'
-                       }`}
-            placeholder="Enter complete address"
-            required
-          />
-          {errors.address && (
-            <p className="mt-1 text-xs text-red-600">{errors.address}</p>
-          )}
-        </div>
-
         {/* Pincode */}
         <div>
           <label
@@ -518,6 +336,37 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
           </div>
           {geoError && (
             <p className="mt-1 text-xs text-orange-600">{geoError}</p>
+          )}
+        </div>
+
+        {/* Address - FULL WIDTH (md:col-span-2) */}
+        <div className="md:col-span-2">
+          <label
+            htmlFor="address"
+            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
+          >
+            Address <span className="text-red-500">*</span>
+          </label>
+          <textarea
+            id="address"
+            name="address"
+            value={basics.address}
+            onChange={(e) => setField('address', e.target.value.slice(0, 150))}
+            onBlur={() => validateField('address')}
+            maxLength={150}
+            rows={2}
+            className={`mt-1 block w-full border rounded-lg shadow-sm px-3 py-2 text-sm text-slate-800 placeholder-slate-400
+                       focus:outline-none focus:ring-1 focus:border-blue-500 transition bg-slate-50/70
+                       ${
+                         errors.address
+                           ? 'border-red-500 focus:ring-red-500'
+                           : 'border-slate-300 focus:ring-blue-500'
+                       }`}
+            placeholder="Enter complete address"
+            required
+          />
+          {errors.address && (
+            <p className="mt-1 text-xs text-red-600">{errors.address}</p>
           )}
         </div>
 
@@ -582,6 +431,118 @@ export const CompanySection: React.FC<CompanySectionProps> = ({
             required
           />
         </div>
+
+        {/* Service Modes */}
+        <div>
+          <label
+            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1"
+          >
+            Service Modes <span className="text-red-500">*</span>
+          </label>
+          <div className="mt-1 inline-flex rounded-lg border border-slate-300 bg-slate-50/70 p-1 shadow-sm">
+            {/* FTL */}
+            <button
+              type="button"
+              onClick={() => {
+                setField('serviceMode', 'FTL');
+                validateField('serviceMode');
+              }}
+              onDoubleClick={() => {
+                if (basics.serviceMode === 'FTL') {
+                  setField('serviceMode', null);
+                  validateField('serviceMode');
+                }
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition
+                ${
+                  basics.serviceMode === 'FTL'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-transparent text-slate-700 hover:bg-slate-100'
+                }`}
+            >
+              FTL
+            </button>
+
+            {/* LTL */}
+            <button
+              type="button"
+              onClick={() => {
+                setField('serviceMode', 'LTL');
+                validateField('serviceMode');
+              }}
+              onDoubleClick={() => {
+                if (basics.serviceMode === 'LTL') {
+                  setField('serviceMode', null);
+                  validateField('serviceMode');
+                }
+              }}
+              className={`ml-1 px-3 py-1.5 text-xs font-semibold rounded-md transition
+                ${
+                  basics.serviceMode === 'LTL'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-transparent text-slate-700 hover:bg-slate-100'
+                }`}
+            >
+              LTL
+            </button>
+          </div>
+          {errors.serviceMode && (
+            <p className="mt-1 text-xs text-red-600">{errors.serviceMode}</p>
+          )}
+        </div>
+
+        {/* Company Rating (Slider) */}
+        <div>
+          <label
+            htmlFor="companyRating"
+            className="block text-xs font-semibold text-slate-600 uppercase tracking-wider"
+          >
+            Company Rating <span className="text-red-500">*</span>
+          </label>
+
+          <div className="mt-2">
+            <input
+              id="companyRating"
+              name="companyRating"
+              type="range"
+              min={1}
+              max={5}
+              step={1}
+              value={
+                Number(basics.companyRating) || 4 } 
+              
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setField('companyRating', val);
+              }}
+              onBlur={() => {
+                if (
+                  basics.companyRating === null ||
+                  basics.companyRating === undefined
+                ) {
+                  setField('companyRating', 4);
+                }
+                validateField('companyRating');
+              }}
+              className="w-full accent-blue-600"
+            />
+
+            <div className="flex items-center justify-between mt-1">
+              <span className="text-xs text-slate-500">1</span>
+              <span className="text-xs font-semibold text-slate-800">
+                {basics.companyRating ?? 4} / 5
+              </span>
+              <span className="text-xs text-slate-500">5</span>
+            </div>
+          </div>
+
+          {errors.companyRating && (
+            <p className="mt-1 text-xs text-red-600">
+              {errors.companyRating}
+            </p>
+          )}
+        </div>
+        
       </div>
     </div>
   );

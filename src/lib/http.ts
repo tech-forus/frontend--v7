@@ -24,7 +24,7 @@ function getEnv(name: string): string | undefined {
 const raw =
   getEnv("VITE_API_BASE_URL") ||           // Vite
   getEnv("REACT_APP_URL") ||               // CRA (dev)
-  "https://tester-backend-4nxc.onrender.com"; // fallback
+  "http://localhost:8000"; // fallback
 
 // keep protocol as provided; just remove trailing slash
 const rawNoSlash = raw.replace(/\/$/, "");
